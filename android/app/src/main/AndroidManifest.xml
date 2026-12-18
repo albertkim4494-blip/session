@@ -38,4 +38,6 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Timer and rest-complete buzzes (navigator.vibrate is a no-op without it) -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 </manifest>
