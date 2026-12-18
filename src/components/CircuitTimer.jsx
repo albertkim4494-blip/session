@@ -210,6 +210,7 @@ export function CircuitTimer({
   onCompleteSet,
   onUncompleteSet,
   onClose,
+  backHandlerRef,
   colors,
   timerSoundEnabled,
   timerSoundType,
@@ -967,6 +968,17 @@ export function CircuitTimer({
     setShowStopConfirm(false);
     onClose();
   }, [onClose]);
+
+  // Hardware/browser back: nothing in progress → just close; mid-circuit →
+  // toggle the "End circuit?" confirmation (back again dismisses it).
+  useEffect(() => {
+    if (!backHandlerRef) return undefined;
+    backHandlerRef.current = () => {
+      if (phase === "config" || phase === "complete") { onClose(); return; }
+      setShowStopConfirm((v) => !v);
+    };
+    return () => { backHandlerRef.current = null; };
+  }, [backHandlerRef, phase, onClose]);
 
   // Total elapsed time for complete screen
   const totalElapsed = state.totalEndTime && state.totalStartTime

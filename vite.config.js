@@ -6,7 +6,9 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
-      registerType: "autoUpdate",
+      // "prompt": a new version waits instead of force-reloading the page the
+      // moment it downloads. src/main.jsx applies it when nothing is in progress.
+      registerType: "prompt",
       manifest: {
         name: "Session",
         short_name: "Session",

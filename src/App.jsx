@@ -23,7 +23,7 @@ import {
 } from "./lib/validation";
 import { computeCoachSignature, COACH_CACHE_TTL_MS } from "./lib/coachSignature";
 import { getDailyRefreshCount, incrementDailyRefresh, recordAiEvent, getMonthlyGenCount, incrementMonthlyGenCount } from "./lib/aiMetrics";
-import { initialModalState, modalReducer } from "./lib/modalReducer";
+import { initialModalState, modalReducer, isLogDirty } from "./lib/modalReducer";
 
 // Extracted hooks
 import { useSwipe } from "./hooks/useSwipe";
@@ -1663,6 +1663,7 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
     modals.workoutDetail?.isOpen || modals.splitDetail?.isOpen;
 
   const backOverrideRef = useRef(null);
+  const circuitBackRef = useRef(null); // set by CircuitTimer while it is open
   const anyModalOpenRef = useRef(false);
   anyModalOpenRef.current = anyModalOpen;
 
@@ -1748,6 +1749,12 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
     }
     if (modals.splitDetail?.isOpen) {
       dispatchModal({ type: "CLOSE_SPLIT_DETAIL" });
+      return;
+    }
+    // Circuit overlay: let it ask "End circuit?" instead of falling through to
+    // the exit-the-app path.
+    if (circuitBackRef.current && !anyModalOpenRef.current) {
+      circuitBackRef.current();
       return;
     }
     if (anyModalOpenRef.current) {
@@ -1930,6 +1937,43 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Closing the log modal without Save throws away staged sets. A deliberate
+  // Cancel does that immediately; an accidental route (backdrop tap, Escape,
+  // the X, Android back) asks first when there is something to lose.
+  const discardLog = () => {
+    setShowTargetConfig(false);
+    setPacePopoverIdx(null);
+    setRpePopoverIdx(null);
+    setLogFlipped(false);
+    setLogFlipAngle(0);
+    dispatchModal({ type: "CLOSE_LOG" });
+  };
+  const requestCloseLog = () => {
+    if (!isLogDirty(modals.log)) { discardLog(); return; }
+    dispatchModal({
+      type: "OPEN_CONFIRM",
+      payload: {
+        title: "Discard changes?",
+        message: "You have unsaved sets for this exercise. Closing now will lose them.",
+        confirmText: "Discard",
+        onConfirm: () => {
+          dispatchModal({ type: "CLOSE_CONFIRM" });
+          discardLog();
+        },
+      },
+    });
+  };
+  const requestCloseLogRef = useRef(requestCloseLog);
+  requestCloseLogRef.current = requestCloseLog;
+
+  // Tell the service-worker updater (src/main.jsx) when a reload would lose
+  // work, so a new deploy never interrupts a workout.
+  const sessionBusy = modals.log.isOpen || !!circuitWorkout || restTimer.active;
+  useEffect(() => {
+    window.__sessionBusy = sessionBusy;
+    return () => { window.__sessionBusy = false; };
+  }, [sessionBusy]);
+
   // Back button override for log modal (flipped state → flip back; normal → close log)
   const logBackHandlerRef = useRef(null);
   useEffect(() => {
@@ -1938,11 +1982,7 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
         if (logFlipAngleRef.current === 0) {
           // Already flipping back — close the log instead
           clearTimeout(logFlipTimeoutRef.current);
-          setLogFlipped(false);
-          setShowTargetConfig(false);
-          setPacePopoverIdx(null);
-          setRpePopoverIdx(null);
-          dispatchModal({ type: "CLOSE_LOG" });
+          requestCloseLogRef.current();
           return "close";
         } else {
           flipLogToFront();
@@ -1953,10 +1993,7 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
       logBackHandlerRef.current = handler;
     } else if (modals.log.isOpen) {
       const handler = () => {
-        setShowTargetConfig(false);
-        setPacePopoverIdx(null);
-        setRpePopoverIdx(null);
-        dispatchModal({ type: "CLOSE_LOG" });
+        requestCloseLogRef.current();
         return "close";
       };
       backOverrideRef.current = handler;
@@ -6301,12 +6338,12 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
 
       {/* Log Modal */}
       <Modal open={modals.log.isOpen} noChrome
-        onClose={() => { setShowTargetConfig(false); setPacePopoverIdx(null); setRpePopoverIdx(null); setLogFlipped(false); setLogFlipAngle(0); dispatchModal({ type: "CLOSE_LOG" }); }}
+        onClose={requestCloseLog}
         styles={styles}
       >
         {modals.log.isOpen && (() => {
           const logCtx = modals.log.context;
-          const closeLog = () => { setShowTargetConfig(false); setPacePopoverIdx(null); setRpePopoverIdx(null); setLogFlipped(false); setLogFlipAngle(0); dispatchModal({ type: "CLOSE_LOG" }); };
+          const closeLog = discardLog; // explicit Cancel: immediate, by design
           const logExercise = findExerciseById(state, logCtx?.exerciseId);
           const logUnit = logExercise ? getUnit(logExercise.unit, logExercise) : getUnit("reps");
           const logScheme = logCtx?.scheme;
@@ -6440,7 +6477,7 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
                       <line x1="12" y1="1" x2="12" y2="3" />
                     </svg>
                   </button>
-                  {closeBtn(closeLog)}
+                  {closeBtn(requestCloseLog)}
                 </div>
               </div>
 
@@ -7169,7 +7206,7 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
                         <polyline points="15 18 9 12 15 6" />
                       </svg>
                     </button>
-                    {closeBtn(closeLog)}
+                    {closeBtn(requestCloseLog)}
                   </div>
                 </div>
 
@@ -8391,6 +8428,7 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
           existingLogs={state.logsByDate[dateKey] || {}}
           onCompleteSet={circuitCompleteSet}
           onUncompleteSet={circuitUncompleteSet}
+          backHandlerRef={circuitBackRef}
           onClose={() => setCircuitWorkout(null)}
           colors={colors}
           styles={styles}

@@ -14,6 +14,8 @@ export function RestTimerBar({ restSec, exerciseName, isVisible, onDismiss, onCo
   const autoDismissRef = useRef(null);
   const completedRef = useRef(false);
   const dismissingRef = useRef(false);
+  const runningRef = useRef(false);     // a countdown is in progress
+  const baseRestRef = useRef(restSec);  // duration this countdown started with
 
   // Stable refs for callbacks to avoid useEffect re-runs
   const onDismissRef = useRef(onDismiss);
@@ -26,12 +28,20 @@ export function RestTimerBar({ restSec, exerciseName, isVisible, onDismiss, onCo
   useEffect(() => { onRestTimeAdjustRef.current = onRestTimeAdjust; }, [onRestTimeAdjust]);
 
   useEffect(() => {
-    if (!isVisible) return;
-    completedRef.current = false;
-    dismissingRef.current = false;
-    startTimeRef.current = Date.now();
-    totalRef.current = restSec;
-    setRemaining(restSec);
+    if (!isVisible) { runningRef.current = false; return; }
+    // +/-15s reports the new total to the parent, which hands it straight back
+    // as `restSec`. That echo must not restart the countdown from zero — only a
+    // genuinely new rest does.
+    const isAdjustEcho = runningRef.current && restSec === totalRef.current;
+    if (!isAdjustEcho) {
+      completedRef.current = false;
+      dismissingRef.current = false;
+      startTimeRef.current = Date.now();
+      totalRef.current = restSec;
+      baseRestRef.current = restSec;
+      setRemaining(restSec);
+    }
+    runningRef.current = true;
 
     intervalRef.current = setInterval(() => {
       const elapsed = (Date.now() - startTimeRef.current) / 1000;
@@ -43,7 +53,7 @@ export function RestTimerBar({ restSec, exerciseName, isVisible, onDismiss, onCo
         navigator.vibrate?.([100, 50, 100]);
         if (timerSound) playTimerSound(restTimerSoundType || timerSoundType || "beep");
         // Save adjusted duration as observed rest time
-        if (totalRef.current !== restSec) {
+        if (totalRef.current !== baseRestRef.current) {
           onRestTimeObservedRef.current?.(exerciseName, totalRef.current);
         }
         onCompleteRef.current?.();

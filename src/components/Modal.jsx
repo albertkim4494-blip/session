@@ -4,11 +4,21 @@ import { useKeyboardInset } from "../hooks/useKeyboardInset";
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+// Open modals in mount order. Each one listens on `document`, so without this
+// a single Escape closed every stacked modal at once (e.g. cancelling a confirm
+// dialog also closed — and discarded — the edit modal underneath).
+const openModalStack = [];
+
 export function Modal({ open, title, headerContent, headerActions, children, footer, onClose, styles, fullScreen, hideClose, sheetAnimation, noChrome, sheetRef, footerRef, bodyRef, ariaLabel, compactHeight }) {
   const kbInset = useKeyboardInset();
   const internalSheetRef = useRef(null);
   const previousFocusRef = useRef(null);
   const titleId = useId();
+  // Latest onClose for the key handler, so the effect below can run once per
+  // open (and keep this modal's place in openModalStack) even though callers
+  // pass a new onClose function on every render.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const setSheetRef = (el) => {
     internalSheetRef.current = el;
@@ -39,10 +49,13 @@ export function Modal({ open, title, headerContent, headerActions, children, foo
   // Keyboard: Escape closes, Tab is trapped within the sheet.
   useEffect(() => {
     if (!open) return undefined;
+    const token = {};
+    openModalStack.push(token);
     function onKey(e) {
-      if (e.key === "Escape" && onClose) {
+      if (openModalStack[openModalStack.length - 1] !== token) return;
+      if (e.key === "Escape" && onCloseRef.current) {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key !== "Tab") return;
@@ -68,8 +81,12 @@ export function Modal({ open, title, headerContent, headerActions, children, foo
       }
     }
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      const i = openModalStack.indexOf(token);
+      if (i !== -1) openModalStack.splice(i, 1);
+    };
+  }, [open]);
 
   if (!open) return null;
 

@@ -209,6 +209,8 @@ export function modalReducer(state, action) {
           sets: action.payload.sets,
           notes: action.payload.notes,
           mood: action.payload.mood ?? null,
+          // Snapshot of what the modal opened with — see isLogDirty().
+          initial: logSnapshot(action.payload.sets, action.payload.notes, action.payload.mood ?? null),
         },
       };
 
@@ -868,4 +870,17 @@ export function modalReducer(state, action) {
     default:
       return state;
   }
+}
+
+function logSnapshot(sets, notes, mood) {
+  return JSON.stringify({ sets: sets ?? [], notes: notes ?? "", mood: mood ?? null });
+}
+
+/**
+ * True when the open log modal holds staged changes (ticked sets, edited
+ * reps/weight, notes, mood) that closing without Save would throw away.
+ */
+export function isLogDirty(log) {
+  if (!log?.isOpen || typeof log.initial !== "string") return false;
+  return logSnapshot(log.sets, log.notes, log.mood) !== log.initial;
 }
