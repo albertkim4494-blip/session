@@ -223,6 +223,33 @@ function resolveExerciseMeta(state, eid, dk) {
 // MAIN APP COMPONENT
 // ============================================================================
 
+/**
+ * Advance the continuous-split queue once per day when a completed set is
+ * logged against the current next-up member. Repeated saves within a day stay
+ * idempotent via the lastAdvancedAt date check (a LOCAL date, like dateKey).
+ * Mutates `st` (call inside an updateState updater).
+ */
+function advanceContinuousQueue(st, exerciseId, dateKey) {
+  for (const s of st.program?.splits || []) {
+    if (s.mode !== SPLIT_MODES.CONTINUOUS) continue;
+    if (!Array.isArray(s.members) || s.members.length === 0) continue;
+    const lastAdvancedDate = s.lastAdvancedAt ? yyyyMmDd(new Date(s.lastAdvancedAt)) : null;
+    if (lastAdvancedDate === dateKey) continue;
+
+    const memberCount = s.members.length;
+    const idx = (((s.queuePosition || 0) % memberCount) + memberCount) % memberCount;
+    const member = s.members[idx];
+    if (!member) continue;
+    const memberWorkout = st.program.workouts.find((w) => w.id === member.workoutId);
+    if (!memberWorkout) continue;
+    const matchesNextUp = (memberWorkout.exercises || []).some((ex) => ex.id === exerciseId);
+    if (!matchesNextUp) continue;
+
+    s.queuePosition = (idx + 1) % memberCount;
+    s.lastAdvancedAt = Date.now();
+  }
+}
+
 export default function App({ session, onLogout, showGenerateWizard, onGenerateWizardShown }) {
   // ---------------------------------------------------------------------------
   // STATE
@@ -2214,32 +2241,7 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
       if (modals.log.mood != null) logEntry.mood = modals.log.mood;
       st.logsByDate[dateKey][logCtx.exerciseId] = logEntry;
 
-      // Advance the continuous-split queue once per day when the user logs a
-      // completed set against the current next-up member. Multiple set saves
-      // within a day stay idempotent thanks to the lastAdvancedAt date check.
-      const hasCompleted = allSets.some((s) => s.completed);
-      if (hasCompleted) {
-        for (const s of st.program?.splits || []) {
-          if (s.mode !== SPLIT_MODES.CONTINUOUS) continue;
-          if (!Array.isArray(s.members) || s.members.length === 0) continue;
-          const lastAdvancedDate = s.lastAdvancedAt
-            ? new Date(s.lastAdvancedAt).toISOString().slice(0, 10)
-            : null;
-          if (lastAdvancedDate === dateKey) continue;
-
-          const memberCount = s.members.length;
-          const idx = (((s.queuePosition || 0) % memberCount) + memberCount) % memberCount;
-          const member = s.members[idx];
-          if (!member) continue;
-          const memberWorkout = st.program.workouts.find((w) => w.id === member.workoutId);
-          if (!memberWorkout) continue;
-          const matchesNextUp = (memberWorkout.exercises || []).some((ex) => ex.id === logCtx.exerciseId);
-          if (!matchesNextUp) continue;
-
-          s.queuePosition = (idx + 1) % memberCount;
-          s.lastAdvancedAt = Date.now();
-        }
-      }
+      if (allSets.some((s) => s.completed)) advanceContinuousQueue(st, logCtx.exerciseId, dateKey);
 
       return st;
     });
@@ -2289,7 +2291,7 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
     const moodChanged = modals.log.mood !== (existing?.mood ?? null);
 
     if (prMsg) {
-      setToast(prMsg);
+      setToast(typeof prMsg === "string" ? { message: prMsg } : prMsg);
       clearTimeout(toastTimerRef.current);
       toastTimerRef.current = setTimeout(() => setToast(null), 3000);
     } else if (notesChanged || moodChanged) {
@@ -2653,6 +2655,48 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
       );
     },
     []
+  );
+
+  // Circuit mode has no log modal and no Save button, so its sets are written
+  // straight to logsByDate. (completeSet/uncompleteSet above only stage into the
+  // log modal's state — wiring the circuit to those saved nothing.)
+  const circuitCompleteSet = useCallback(
+    (exerciseId, setIndex, setData) => {
+      navigator.vibrate?.(10);
+      updateState((st) => {
+        st.logsByDate[dateKey] = st.logsByDate[dateKey] ?? {};
+        const entry = st.logsByDate[dateKey][exerciseId] ?? { sets: [] };
+        if (!Array.isArray(entry.sets)) entry.sets = [];
+        while (entry.sets.length <= setIndex) entry.sets.push({ reps: 0, weight: "", completed: false });
+
+        const exercise = findExerciseById(st, exerciseId);
+        const unit = exercise ? getUnit(exercise.unit, exercise) : getUnit("reps");
+        const reps = Number(setData?.reps ?? 0);
+        const repsClean = Number.isFinite(reps) && reps > 0
+          ? (unit.allowDecimal ? parseFloat(reps.toFixed(2)) : Math.floor(reps))
+          : 0;
+        const w = String(setData?.weight ?? "").trim();
+        const weight = w.toUpperCase() === "BW" ? "BW" : w.replace(/[^\d.]/g, "");
+
+        entry.sets[setIndex] = { ...entry.sets[setIndex], reps: repsClean, weight: weight || "", completed: true };
+        st.logsByDate[dateKey][exerciseId] = entry;
+        advanceContinuousQueue(st, exerciseId, dateKey);
+        return st;
+      });
+    },
+    [dateKey] // eslint-disable-line react-hooks/exhaustive-deps
+  );
+
+  const circuitUncompleteSet = useCallback(
+    (exerciseId, setIndex) => {
+      updateState((st) => {
+        const entry = st.logsByDate[dateKey]?.[exerciseId];
+        if (!entry || !Array.isArray(entry.sets) || setIndex >= entry.sets.length) return st;
+        entry.sets[setIndex] = { ...entry.sets[setIndex], completed: false };
+        return st;
+      });
+    },
+    [dateKey] // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   const toggleExerciseTarget = useCallback(
@@ -8345,8 +8389,8 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
           workout={circuitWorkout}
           dateKey={dateKey}
           existingLogs={state.logsByDate[dateKey] || {}}
-          onCompleteSet={completeSet}
-          onUncompleteSet={uncompleteSet}
+          onCompleteSet={circuitCompleteSet}
+          onUncompleteSet={circuitUncompleteSet}
           onClose={() => setCircuitWorkout(null)}
           colors={colors}
           styles={styles}
