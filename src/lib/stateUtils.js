@@ -255,6 +255,8 @@ export function normalizeState(st) {
     meta: {
       createdAt: st.meta?.createdAt ?? Date.now(),
       updatedAt: st.meta?.updatedAt ?? 0,
+      // Real-edit timestamp used by pickSyncSource; absent on legacy data.
+      ...(st.meta?.editedAt ? { editedAt: st.meta.editedAt } : {}),
     },
   };
 

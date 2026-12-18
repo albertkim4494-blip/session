@@ -179,6 +179,14 @@ console.log("\n=== normalizeState: old per-date data is kept when that day has l
   assert(old in again.dailyWorkouts, "idempotent on second pass");
 }
 
+console.log("\n=== normalizeState: meta.editedAt survives a load ===");
+{
+  const out = normalizeState({ meta: { createdAt: 1, updatedAt: 2, editedAt: 3 } });
+  assert(out.meta.editedAt === 3, "editedAt preserved");
+  assert(out.meta.updatedAt === 2, "updatedAt preserved");
+  assert(!("editedAt" in normalizeState({ meta: { createdAt: 1, updatedAt: 2 } }).meta), "legacy data gets no editedAt");
+}
+
 console.log("\n=== pickSyncSource ===");
 {
   const day = { ex: { sets: [{ reps: 1 }] } };
