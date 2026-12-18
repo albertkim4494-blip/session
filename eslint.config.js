@@ -5,7 +5,9 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist']),
+  // Build output, the native Android project (which contains copies of the
+  // built bundle), agent worktrees and design hand-off prototypes are not source.
+  globalIgnores(['dist', 'android', '.claude', 'design_handoff_plans_tab', 'public']),
   {
     files: ['**/*.{js,jsx}'],
     extends: [
@@ -25,5 +27,10 @@ export default defineConfig([
     rules: {
       'no-unused-vars': ['error', { varsIgnorePattern: '^[A-Z_]' }],
     },
+  },
+  {
+    // Tests and scripts run in Node, not the browser.
+    files: ['**/*.test.js', 'scripts/**', '*.config.js'],
+    languageOptions: { globals: { ...globals.browser, ...globals.node } },
   },
 ])
