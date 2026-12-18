@@ -1,4 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { guard } from "../_shared/guard.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -23,10 +24,14 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: "EXERCISEDB_API_KEY not configured" }, 500);
   }
 
-  try {
-    const { exerciseName } = await req.json();
+  // Signed-in users only, bounded body, per-user daily cap (see _shared/guard.ts).
+  const gate = await guard(req, { fn: "exercise-gif", dailyLimit: 200, maxBodyBytes: 2000 });
+  if (!gate.ok) return gate.response;
 
-    if (!exerciseName || typeof exerciseName !== "string") {
+  try {
+    const { exerciseName } = gate.body;
+
+    if (!exerciseName || typeof exerciseName !== "string" || exerciseName.length > 80) {
       return jsonResponse({ error: "exerciseName is required" }, 400);
     }
 

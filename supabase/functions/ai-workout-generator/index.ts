@@ -1,4 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { guard } from "../_shared/guard.ts";
 
 const OPENAI_API_KEY = Deno.env.get("OPENAI_API_KEY");
 
@@ -742,8 +743,12 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: "OPENAI_API_KEY not configured" }, 500);
   }
 
+  // Signed-in users only, bounded body, per-user daily cap (see _shared/guard.ts).
+  const gate = await guard(req, { fn: "ai-workout-generator", dailyLimit: 40, maxBodyBytes: 200000 });
+  if (!gate.ok) return gate.response;
+
   try {
-    const body = await req.json();
+    const body = gate.body;
     const { mode } = body;
 
     let system: string;

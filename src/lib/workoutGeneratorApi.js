@@ -525,12 +525,13 @@ async function streamTodayAI(requestBody, { onPreamble, onExercise }) {
   const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
   const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
   const { data: { session } } = await supabase.auth.getSession();
+  if (!session?.access_token) throw new Error("Stream requires a signed-in session");
 
   const res = await fetch(`${supabaseUrl}/functions/v1/ai-workout-generator`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${session?.access_token || supabaseKey}`,
+      Authorization: `Bearer ${session.access_token}`,
       apikey: supabaseKey,
     },
     body: JSON.stringify({ ...requestBody, stream: true }),

@@ -1,4 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { guard } from "../_shared/guard.ts";
 
 const OPENAI_API_KEY = Deno.env.get("OPENAI_API_KEY");
 
@@ -20,6 +21,10 @@ Deno.serve(async (req) => {
       { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   }
+
+  // Signed-in users only, bounded body, per-user daily cap (see _shared/guard.ts).
+  const gate = await guard(req, { fn: "ai-coach", dailyLimit: 100, maxBodyBytes: 200000 });
+  if (!gate.ok) return gate.response;
 
   try {
     const {
@@ -50,7 +55,7 @@ Deno.serve(async (req) => {
       moodPattern,       // pre vs post workout mood pattern string
       coachNotes,        // AI's persisted notes about this user
       stream: streamRequested, // if true, return SSE stream instead of JSON blob
-    } = await req.json();
+    } = gate.body;
 
     // Validate and resolve model + max_tokens
     const ALLOWED_MODELS = new Set(["gpt-4o", "gpt-4o-mini"]);

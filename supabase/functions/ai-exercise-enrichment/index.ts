@@ -1,4 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { guard } from "../_shared/guard.ts";
 
 const OPENAI_API_KEY = Deno.env.get("OPENAI_API_KEY");
 
@@ -44,10 +45,14 @@ Deno.serve(async (req) => {
     );
   }
 
-  try {
-    const { name } = await req.json();
+  // Signed-in users only, bounded body, per-user daily cap (see _shared/guard.ts).
+  const gate = await guard(req, { fn: "ai-exercise-enrichment", dailyLimit: 150, maxBodyBytes: 2000 });
+  if (!gate.ok) return gate.response;
 
-    if (!name || typeof name !== "string" || name.trim().length < 2) {
+  try {
+    const { name } = gate.body;
+
+    if (!name || typeof name !== "string" || name.trim().length < 2 || name.length > 80) {
       return new Response(
         JSON.stringify({ error: "Exercise name is required (min 2 chars)" }),
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
