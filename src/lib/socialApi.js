@@ -5,6 +5,37 @@ function orderedPair(id1, id2) {
   return id1 < id2 ? { user_a: id1, user_b: id2 } : { user_a: id2, user_b: id1 };
 }
 
+// Other users' rows in `profiles` are not readable (RLS: own row only). Their
+// public fields (username, display name, avatar) come from this RPC, which only
+// returns people the caller is connected to. Returns Map<id, profile>.
+async function fetchPublicProfiles(ids) {
+  const unique = [...new Set((ids || []).filter(Boolean))];
+  if (unique.length === 0) return new Map();
+  const { data, error } = await supabase.rpc("get_public_profiles", { p_ids: unique });
+  if (error) console.error("get_public_profiles failed:", error);
+  return new Map((data || []).map((p) => [p.id, p]));
+}
+
+// Attach the other party's public profile to each friendship row.
+async function withOtherProfile(rows, myId) {
+  const otherId = (f) => (f.user_a === myId ? f.user_b : f.user_a);
+  const profiles = await fetchPublicProfiles((rows || []).map(otherId));
+  return (rows || []).map((f) => ({ row: f, profile: profiles.get(otherId(f)) || { id: otherId(f) } }));
+}
+
+/**
+ * True/false if the username is free/taken; null if the check itself failed
+ * (the unique index on profiles.username is the backstop in that case).
+ */
+export async function isUsernameAvailable(username) {
+  const { data, error } = await supabase.rpc("username_available", { p_username: username });
+  if (error) {
+    console.error("username_available failed:", error);
+    return null;
+  }
+  return data === true;
+}
+
 // ============================================================================
 // User Search
 // ============================================================================
@@ -65,9 +96,13 @@ export async function removeFriend(friendshipId) {
 }
 
 export async function blockUser(friendshipId) {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { data: null, error: { message: "Not authenticated" } };
+
+  // The blocker is recorded in initiated_by — only they can lift the block.
   const { data, error } = await supabase
     .from("friendships")
-    .update({ status: "blocked" })
+    .update({ status: "blocked", initiated_by: user.id })
     .eq("id", friendshipId)
     .select()
     .single();
@@ -93,22 +128,16 @@ export async function getFriends() {
   const { data, error } = await supabase
     .from("friendships")
     .select(`
-      id, status, created_at, accepted_at, initiated_by, user_a, user_b,
-      profile_a:profiles!friendships_user_a_fkey(id, username, display_name, avatar_url),
-      profile_b:profiles!friendships_user_b_fkey(id, username, display_name, avatar_url)
+      id, status, created_at, accepted_at, initiated_by, user_a, user_b
     `)
     .eq("status", "accepted")
     .or(`user_a.eq.${user.id},user_b.eq.${user.id}`);
 
   // Flatten: extract the "other" user's profile
-  const friends = (data || []).map((f) => {
-    const isA = f.user_a === user.id;
-    const friendProfile = isA ? f.profile_b : f.profile_a;
-    return {
-      friendshipId: f.id,
-      ...friendProfile,
-    };
-  });
+  const friends = (await withOtherProfile(data, user.id)).map(({ row, profile }) => ({
+    friendshipId: row.id,
+    ...profile,
+  }));
   return { data: friends, error };
 }
 
@@ -119,23 +148,17 @@ export async function getPendingRequests() {
   const { data, error } = await supabase
     .from("friendships")
     .select(`
-      id, status, created_at, initiated_by, user_a, user_b,
-      profile_a:profiles!friendships_user_a_fkey(id, username, display_name, avatar_url),
-      profile_b:profiles!friendships_user_b_fkey(id, username, display_name, avatar_url)
+      id, status, created_at, initiated_by, user_a, user_b
     `)
     .eq("status", "pending")
     .neq("initiated_by", user.id)
     .or(`user_a.eq.${user.id},user_b.eq.${user.id}`);
 
-  const requests = (data || []).map((f) => {
-    const isA = f.user_a === user.id;
-    const fromProfile = isA ? f.profile_b : f.profile_a;
-    return {
-      friendshipId: f.id,
-      ...fromProfile,
-      created_at: f.created_at,
-    };
-  });
+  const requests = (await withOtherProfile(data, user.id)).map(({ row, profile }) => ({
+    friendshipId: row.id,
+    ...profile,
+    created_at: row.created_at,
+  }));
   return { data: requests, error };
 }
 
@@ -146,22 +169,16 @@ export async function getSentRequests() {
   const { data, error } = await supabase
     .from("friendships")
     .select(`
-      id, status, created_at, initiated_by, user_a, user_b,
-      profile_a:profiles!friendships_user_a_fkey(id, username, display_name, avatar_url),
-      profile_b:profiles!friendships_user_b_fkey(id, username, display_name, avatar_url)
+      id, status, created_at, initiated_by, user_a, user_b
     `)
     .eq("status", "pending")
     .eq("initiated_by", user.id);
 
-  const sent = (data || []).map((f) => {
-    const isA = f.user_a === user.id;
-    const toProfile = isA ? f.profile_b : f.profile_a;
-    return {
-      friendshipId: f.id,
-      ...toProfile,
-      created_at: f.created_at,
-    };
-  });
+  const sent = (await withOtherProfile(data, user.id)).map(({ row, profile }) => ({
+    friendshipId: row.id,
+    ...profile,
+    created_at: row.created_at,
+  }));
   return { data: sent, error };
 }
 
@@ -193,13 +210,17 @@ export async function getInbox() {
   const { data, error } = await supabase
     .from("shared_workouts")
     .select(`
-      id, workout_snapshot, message, status, created_at, read_at,
-      from_profile:profiles!shared_workouts_from_user_id_fkey(id, username, display_name, avatar_url)
+      id, from_user_id, workout_snapshot, message, status, created_at, read_at
     `)
     .eq("to_user_id", user.id)
     .order("created_at", { ascending: false });
 
-  return { data: data || [], error };
+  const profiles = await fetchPublicProfiles((data || []).map((s) => s.from_user_id));
+  const inbox = (data || []).map((s) => ({
+    ...s,
+    from_profile: profiles.get(s.from_user_id) || { id: s.from_user_id },
+  }));
+  return { data: inbox, error };
 }
 
 export async function acceptSharedWorkout(id) {

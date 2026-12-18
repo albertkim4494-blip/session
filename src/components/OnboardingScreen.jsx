@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { supabase } from "../lib/supabase";
+import { isUsernameAvailable } from "../lib/socialApi";
 import { validateUsernameStrict, sanitizeUsername, validateDisplayName } from "../lib/userIdentity";
 import { isValidBirthdateString, computeAge } from "../lib/validation";
 import { toLbs } from "../lib/units";
@@ -43,12 +44,7 @@ export default function OnboardingScreen({ session, onComplete, onUpdatePreferen
     }
 
     // Check uniqueness
-    const { data: existing } = await supabase
-      .from("profiles")
-      .select("id")
-      .eq("username", trimmedUsername)
-      .maybeSingle();
-    if (existing && existing.id !== session.user.id) {
+    if ((await isUsernameAvailable(trimmedUsername)) === false) {
       setError("Username is already taken.");
       return;
     }
@@ -101,7 +97,7 @@ export default function OnboardingScreen({ session, onComplete, onUpdatePreferen
         });
 
       if (updateError) {
-        setError(updateError.message);
+        setError(updateError.code === "23505" ? "Username is already taken." : updateError.message);
       } else {
         // Cache onboarding completion locally so AuthGate doesn't re-prompt
         try { localStorage.setItem("onboarding_done", "1"); } catch {}

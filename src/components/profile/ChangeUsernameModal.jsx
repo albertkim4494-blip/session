@@ -1,6 +1,7 @@
 import React from "react";
 import { Modal } from "../Modal";
 import { supabase } from "../../lib/supabase";
+import { isUsernameAvailable } from "../../lib/socialApi";
 import {
   validateUsernameStrict,
   formatCooldown,
@@ -30,13 +31,7 @@ export function ChangeUsernameModal({ open, modalState, dispatch, profile, sessi
     dispatch({ type: "UPDATE_CHANGE_USERNAME", payload: { checking: true, error: "" } });
 
     try {
-      const { data: existing } = await supabase
-        .from("profiles")
-        .select("id")
-        .eq("username", trimmed)
-        .maybeSingle();
-
-      if (existing && existing.id !== session.user.id) {
+      if ((await isUsernameAvailable(trimmed)) === false) {
         dispatch({ type: "UPDATE_CHANGE_USERNAME", payload: { checking: false, error: "Username is already taken." } });
         return;
       }
@@ -52,7 +47,7 @@ export function ChangeUsernameModal({ open, modalState, dispatch, profile, sessi
         .eq("id", session.user.id);
 
       if (saveErr) {
-        dispatch({ type: "UPDATE_CHANGE_USERNAME", payload: { checking: false, error: saveErr.message } });
+        dispatch({ type: "UPDATE_CHANGE_USERNAME", payload: { checking: false, error: saveErr.code === "23505" ? "Username is already taken." : saveErr.message } });
         return;
       }
 
