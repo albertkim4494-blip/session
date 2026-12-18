@@ -138,7 +138,12 @@ Deno.serve(async (req) => {
     const profileParts: string[] = [];
     if (profile?.age) profileParts.push(`Age: ${profile.age}`);
     if (profile?.gender) profileParts.push(`Gender: ${profile.gender}`);
-    if (profile?.weight_lbs) profileParts.push(`Weight: ${profile.weight_lbs} ${wUnit}`);
+    // weight_lbs is always pounds; convert when the user works in kg (it used
+    // to be sent as e.g. "176 kg" for a 176 lb person).
+    if (profile?.weight_lbs) {
+      const shown = wUnit === "kg" ? Math.round(Number(profile.weight_lbs) * 0.453592) : profile.weight_lbs;
+      profileParts.push(`Weight: ${shown} ${wUnit}`);
+    }
     if (profile?.goal) profileParts.push(`Goal: ${profile.goal}`);
     if (profile?.height_inches) {
       const hFt = Math.floor(profile.height_inches / 12);
@@ -545,6 +550,9 @@ Analyze this data and return JSON insights.`;
                     }
                     continue;
                   }
+                  // End of the insights array — stop, or the walker carries on
+                  // into "coachNotes" and emits those objects as insights.
+                  if (ch === ']' && depth === 0) break;
                   if (ch === '{') {
                     if (depth === 0) objStart = i;
                     depth++;
@@ -552,7 +560,7 @@ Analyze this data and return JSON insights.`;
                     depth--;
                     if (depth === 0 && objStart >= 0) {
                       // Complete object found — only send if we haven't already
-                      if (objectIndex >= insightsSent) {
+                      if (objectIndex >= insightsSent && objectIndex < 3) {
                         const objStr = fullText.slice(objStart, i + 1);
                         try {
                           const insight = JSON.parse(objStr);

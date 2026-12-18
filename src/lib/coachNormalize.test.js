@@ -10,7 +10,10 @@ import {
   buildNormalizedAnalysis,
   detectImbalancesNormalized,
   inferSportTraits,
+  keepNewestLines,
+  pickCatalogSpread,
 } from "./coachNormalize.js";
+import { EXERCISE_CATALOG } from "./exerciseCatalog.js";
 
 let passed = 0;
 let failed = 0;
@@ -238,6 +241,28 @@ const neglected = {
 const neglInsights = detectImbalancesNormalized(neglected);
 assert(neglInsights.some((i) => i.type === "NEGLECTED"), "missing back → NEGLECTED insight");
 assert(neglInsights.some((i) => i.message.includes("not logged any direct back")), "0 sets → 'not logged' message");
+
+console.log("\nkeepNewestLines:");
+{
+  const text = ["2026-04-01: old", "2026-06-01: mid", "2026-07-29: new"].join("\n");
+  assert(keepNewestLines(text, 1000) === text, "under budget returned whole");
+  const cut = keepNewestLines(text, 32);
+  assert(cut.endsWith("2026-07-29: new"), "newest line kept");
+  assert(!cut.includes("old"), "oldest line dropped");
+  assert(cut.split("\n").every((l) => text.split("\n").includes(l)), "only whole lines");
+  assert(keepNewestLines(null, 10) === null, "null stays null");
+}
+
+console.log("\npickCatalogSpread:");
+{
+  const picked = pickCatalogSpread(EXERCISE_CATALOG, 42);
+  const groups = new Set(picked.map((e) => e.muscles.primary[0]));
+  assert(picked.length === 42, "returns the cap");
+  assert(groups.size >= 10, `covers many muscle groups (${groups.size})`);
+  assert(["CHEST", "QUADS", "GLUTES", "HAMSTRINGS"].every((m) => groups.has(m)), "includes chest and leg work");
+  assert(new Set(picked.map((e) => e.id)).size === picked.length, "no duplicates");
+  assert(pickCatalogSpread([], 10).length === 0, "empty catalog ok");
+}
 
 // --- Summary ---
 console.log(`\n${passed + failed} tests: ${passed} passed, ${failed} failed`);

@@ -1,5 +1,5 @@
 import { supabase } from "./supabase";
-import { getUnitAbbr, buildNormalizedAnalysis } from "./coachNormalize";
+import { getUnitAbbr, buildNormalizedAnalysis, keepNewestLines, pickCatalogSpread } from "./coachNormalize";
 import { buildCatalogMap } from "./exerciseCatalogUtils";
 import { recordAiEvent } from "./aiMetrics";
 // Pure training-signal builders shared with the workout generator. Previously
@@ -159,7 +159,9 @@ function buildEnrichedLogSummary(recentLogs, allWorkouts) {
   const DISTANCE_UNITS = new Set(["miles", "yards", "laps", "steps"]);
 
   const lines = [];
-  for (const [dateKey, dayLogs] of Object.entries(recentLogs || {})) {
+  // Oldest → newest, regardless of the order days were logged in.
+  const sortedDays = Object.entries(recentLogs || {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const [dateKey, dayLogs] of sortedDays) {
     if (!dayLogs || typeof dayLogs !== "object") continue;
     for (const [exId, log] of Object.entries(dayLogs)) {
       const exInfo = exerciseMap[exId];
@@ -651,10 +653,10 @@ export async function fetchCoachInsights({ profile, state, dateRange, options, c
         userNames.add(ex.name.toLowerCase());
       }
     }
-    catalogEntries = catalog
-      .filter((e) => !userNames.has(e.name.toLowerCase()))
-      .slice(0, 30) // Cap catalog size to reduce payload
-      .map((e) => ({
+    catalogEntries = pickCatalogSpread(
+      catalog.filter((e) => !userNames.has(e.name.toLowerCase())),
+      42 // cap payload size; ~3 per muscle group
+    ).map((e) => ({
         id: e.id,
         name: e.name,
         muscles: [
@@ -756,7 +758,7 @@ export async function fetchCoachInsights({ profile, state, dateRange, options, c
     catalogEntries,
     equipment: equipment || ["full_gym"],
     weightUnit: weightLabel,
-    enrichedLogSummary: enrichedLogSummary?.slice(0, 3000) || null,
+    enrichedLogSummary: keepNewestLines(enrichedLogSummary, 3000),
     progressionTrends,
     volumeLoadTrends,
     estimated1RMTrends,
@@ -902,12 +904,15 @@ export async function fetchCoachInsights({ profile, state, dateRange, options, c
     const enhancedInsights = formatStructuredInsights(
       buildHeroSummaryInsight(insights, summaryData).map(humanizeInsight)
     );
-    const updatedHistory = saveInsightHistory(enhancedInsights, insightHistory, {
+    // Compare against the history from BEFORE this fetch. Saving first and then
+    // filtering against the result made every insight a 100% match with itself,
+    // so all but one were thrown away.
+    const filtered = filterRepetitiveInsights(enhancedInsights, insightHistory);
+    saveInsightHistory(filtered, insightHistory, {
       muscleSetsSummary,
       progressionTrends,
       adherence,
     });
-    const filtered = filterRepetitiveInsights(enhancedInsights, updatedHistory);
     try {
       localStorage.setItem(
         CACHE_KEY,
@@ -988,16 +993,25 @@ export async function fetchCoachInsights({ profile, state, dateRange, options, c
           try {
             const event = JSON.parse(payload);
             if (event.type === "insight") {
-              const normalized = normalizeInsightFields(event.data);
+              // Only real insights (older server builds could also emit
+              // coachNotes objects here), and never more than three.
+              const d = event.data;
+              const looksLikeInsight = d && (typeof d.title === "string" || typeof d.message === "string");
+              if (!looksLikeInsight || allInsights.length >= 3) continue;
+              const normalized = normalizeInsightFields(d);
               allInsights.push(normalized);
               onInsight(normalized);
             } else if (event.type === "done") {
               doneData = event;
             } else if (event.type === "error") {
-              throw new Error(event.message || "Stream error");
+              const err = new Error(event.message || "Stream error");
+              err.isStreamError = true;
+              throw err;
             }
           } catch (e) {
-            if (e.message === "Stream error" || e.message?.startsWith("Stream")) throw e;
+            // A server-reported failure must reach the fallback below, whatever
+            // its message says — it used to be swallowed and counted as success.
+            if (e.isStreamError || e.message?.startsWith("Stream")) throw e;
             // skip malformed SSE events
           }
         }

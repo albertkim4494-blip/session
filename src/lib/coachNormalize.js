@@ -825,3 +825,52 @@ export function selectTopInsight(insights) {
     (a, b) => (SEVERITY_RANK[b.severity] || 0) - (SEVERITY_RANK[a.severity] || 0)
   )[0];
 }
+
+/**
+ * Trim a chronological (oldest → newest) multi-line summary to a character
+ * budget by dropping the OLDEST whole lines. A plain slice(0, n) kept the
+ * oldest sessions and cut the latest ones — the opposite of what a coach needs.
+ */
+export function keepNewestLines(text, maxChars) {
+  if (!text || typeof text !== "string") return null;
+  if (text.length <= maxChars) return text;
+  const lines = text.split("\n");
+  const kept = [];
+  let used = 0;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const cost = lines[i].length + 1;
+    if (used + cost > maxChars) break;
+    kept.unshift(lines[i]);
+    used += cost;
+  }
+  return kept.length > 0 ? kept.join("\n") : lines[lines.length - 1].slice(0, maxChars);
+}
+
+/**
+ * Pick up to `cap` catalog entries spread evenly across primary muscle groups.
+ * The catalog file is grouped by muscle, so taking the first N gave the coach
+ * only back and triceps moves to suggest.
+ */
+export function pickCatalogSpread(entries, cap) {
+  const groups = new Map();
+  for (const e of entries || []) {
+    const key = e?.muscles?.primary?.[0];
+    if (!key) continue; // sport / mobility entries with no muscle data
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(e);
+  }
+  // Compound lifts first within each group — the most useful suggestions.
+  for (const list of groups.values()) {
+    list.sort((a, b) => Number((b.tags || []).includes("compound")) - Number((a.tags || []).includes("compound")));
+  }
+  const picked = [];
+  const lists = [...groups.values()];
+  for (let round = 0; picked.length < cap; round++) {
+    let added = false;
+    for (const list of lists) {
+      if (round < list.length && picked.length < cap) { picked.push(list[round]); added = true; }
+    }
+    if (!added) break;
+  }
+  return picked;
+}
