@@ -16,7 +16,7 @@ import {
   orderedDayValues, DAY_LABELS_SHORT,
   inRangeInclusive, isValidDateKey,
 } from "./lib/dateUtils";
-import { uid, loadState, normalizeState, persistState, makeDefaultState, safeParse, findExerciseById, forEachExercise } from "./lib/stateUtils";
+import { uid, loadState, normalizeState, persistState, pickSyncSource, makeDefaultState, safeParse, findExerciseById, forEachExercise } from "./lib/stateUtils";
 import {
   validateExerciseName, validateWorkoutName,
   toNumberOrNull, formatMaxWeight,
@@ -230,6 +230,11 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
 
   ensureAnimations();
   const [state, setState] = useState(() => loadState());
+  // The state object that was loaded (at launch or by sync init) rather than
+  // edited. The persist effect saves it without a new edit timestamp.
+  const unstampedStateRef = useRef(state);
+  // Set when the first cloud fetch failed on an empty device (see sync init).
+  const cloudWritesBlockedRef = useRef(false);
   const [dataReady, setDataReady] = useState(false);
   // localReady gates only the splash screen — true as soon as localStorage has
   // user data, so returning users see the app instantly. dataReady still waits
@@ -640,28 +645,33 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
 
           if (localIsEmptyDefault) {
             // Fresh device / wiped localStorage — always trust cloud, never push empty up
+            unstampedStateRef.current = normalized;
             setState(normalized);
             persistState(normalized);
           } else {
-            // Both have data — use whichever is newer
-            const cloudTs = normalized.meta?.updatedAt || 0;
-            const localTs = localState.meta?.updatedAt || 0;
-
-            if (localTs > cloudTs) {
+            // Both have data — use whichever was edited last (see pickSyncSource)
+            if (pickSyncSource(localState, normalized) === "local") {
+              unstampedStateRef.current = localState;
               setState(localState);
               await saveCloudState(session.user.id, localState);
             } else {
+              unstampedStateRef.current = normalized;
               setState(normalized);
               persistState(normalized);
             }
           }
         } else {
           // No cloud row yet — first sign-in for this user
+          unstampedStateRef.current = localState;
           setState(localState);
           await saveCloudState(session.user.id, localState);
         }
       } catch (err) {
         console.error("Cloud sync init failed, using localStorage:", err);
+        // We never saw the cloud copy. If this device is empty, pushing its
+        // starter state could replace the user's real history — stay local-only
+        // for this session and reconcile on the next launch.
+        if (initialLocalIsEmpty) cloudWritesBlockedRef.current = true;
       }
 
       if (!cancelled) {
@@ -1517,10 +1527,14 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
   // Persist state changes
   const latestStateRef = useRef(state);
   useEffect(() => {
-    const stateWithMeta = {
-      ...state,
-      meta: { ...(state.meta ?? {}), updatedAt: Date.now() },
-    };
+    // Only a real edit gets a new timestamp. The state loaded at launch, or
+    // adopted from the cloud / localStorage by sync init, keeps the stamp it came
+    // with — re-stamping it made every device look "newest" on launch, so it
+    // overwrote the cloud copy instead of receiving it.
+    const now = Date.now();
+    const stateWithMeta = state === unstampedStateRef.current
+      ? state
+      : { ...state, meta: { ...(state.meta ?? {}), updatedAt: now, editedAt: now } };
     latestStateRef.current = stateWithMeta;
 
     const result = persistState(stateWithMeta);
@@ -1529,7 +1543,7 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
       console.error(result.error);
     }
 
-    if (dataReady) {
+    if (dataReady && !cloudWritesBlockedRef.current) {
       cloudSaver.current?.trigger(session.user.id, stateWithMeta);
     }
   }, [state, dataReady, session.user.id]);
@@ -1540,7 +1554,7 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
   // localStorage remains the safety net if the network request gets cut off.
   useEffect(() => {
     const flushIfPending = () => {
-      if (cloudSaver.current && latestStateRef.current && dataReady) {
+      if (cloudSaver.current && latestStateRef.current && dataReady && !cloudWritesBlockedRef.current) {
         cloudSaver.current.flushSync();
       }
     };
@@ -1567,7 +1581,13 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
     const dailyExercises = Object.values(state.dailyWorkouts || {}).flatMap(
       (dayArr) => (dayArr || []).flatMap((w) => w.exercises || [])
     );
-    const missing = [...allExercises, ...dailyExercises].some((ex) => !ex.catalogId);
+    // Only write when a backfill would actually change something. Free-typed
+    // names never match the catalog; rewriting state for them on every launch
+    // would count as an edit and make this device win every sync.
+    const catalogNames = new Set(fullCatalog.map((entry) => entry.name.toLowerCase()));
+    const missing = [...allExercises, ...dailyExercises].some(
+      (ex) => !ex.catalogId && typeof ex.name === "string" && catalogNames.has(ex.name.toLowerCase())
+    );
     if (!missing) return;
 
     updateState((st) => {
@@ -1579,7 +1599,7 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
       // Backfill program workouts
       for (const w of st.program.workouts) {
         for (const ex of w.exercises || []) {
-          if (!ex.catalogId) {
+          if (!ex.catalogId && typeof ex.name === "string") {
             const match = nameMap.get(ex.name.toLowerCase());
             if (match) ex.catalogId = match;
           }
@@ -1589,7 +1609,7 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
       for (const dayArr of Object.values(st.dailyWorkouts || {})) {
         for (const w of dayArr || []) {
           for (const ex of w.exercises || []) {
-            if (!ex.catalogId) {
+            if (!ex.catalogId && typeof ex.name === "string") {
               const match = nameMap.get(ex.name.toLowerCase());
               if (match) ex.catalogId = match;
             }
@@ -2752,7 +2772,9 @@ export default function App({ session, onLogout, showGenerateWizard, onGenerateW
     let cancelled = false;
     const syncPro = (pro) => {
       if (cancelled) return;
-      // Only write when it actually changes, to avoid a redundant cloud upsert.
+      // Only write when it actually changes — an unconditional write counts as
+      // an edit on every launch and makes this device win every sync.
+      if (!!latestStateRef.current?.preferences?.isPro === !!pro) return;
       updateState((st) => {
         if (!st.preferences) st.preferences = {};
         if (st.preferences.isPro !== pro) st.preferences.isPro = pro;

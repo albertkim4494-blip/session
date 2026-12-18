@@ -18,6 +18,7 @@ globalThis.localStorage = {
 
 const {
   normalizeState,
+  pickSyncSource,
   makeDefaultState,
   findExerciseById,
   forEachExercise,
@@ -157,6 +158,41 @@ console.log("\n=== normalizeState: cleans session* entries older than 30 days ==
   assert(!(old in out.todayDismissed), "old todayDismissed pruned");
   assert(!(old in out.sessionAdditions), "old sessionAdditions pruned");
   assert(!(old in out.dailyWorkouts), "old dailyWorkouts pruned");
+}
+
+console.log("\n=== normalizeState: old per-date data is kept when that day has logs ===");
+{
+  const old = "2000-01-01";
+  const out = normalizeState({
+    logsByDate: { [old]: { ex1: { sets: [{ reps: 5, weight: 100, completed: true }] } } },
+    sessionOverrides: { [old]: { w: { exA: { type: "swap", replacement: { id: "ex2", name: "DB Press" } } } } },
+    sessionAdditions: { [old]: { w: [{ id: "ex3", name: "Curl" }] } },
+    dailyWorkouts: { [old]: [{ id: "dw", name: "AI day", exercises: [{ id: "ex1", name: "Squat" }] }] },
+    todaySessions: { [old]: { x: 1 } },
+  });
+  assert(old in out.dailyWorkouts, "logged day keeps dailyWorkouts");
+  assert(out.dailyWorkouts[old][0].exercises[0].name === "Squat", "exercise name survives");
+  assert(old in out.sessionAdditions, "logged day keeps sessionAdditions");
+  assert(old in out.sessionOverrides, "logged day keeps sessionOverrides");
+  assert(!(old in out.todaySessions), "todaySessions still pruned");
+  const again = normalizeState(JSON.parse(JSON.stringify(out)));
+  assert(old in again.dailyWorkouts, "idempotent on second pass");
+}
+
+console.log("\n=== pickSyncSource ===");
+{
+  const day = { ex: { sets: [{ reps: 1 }] } };
+  const mk = (days, meta) => ({ logsByDate: Object.fromEntries(days.map((d) => [d, day])), meta });
+  assert(pickSyncSource(mk(["2026-07-01"], { editedAt: 5 }), mk(["2026-07-30"], { editedAt: 9 })) === "cloud", "later editedAt wins (cloud)");
+  assert(pickSyncSource(mk(["2026-07-01"], { editedAt: 9 }), mk(["2026-07-30"], { editedAt: 5 })) === "local", "later editedAt wins (local)");
+  assert(pickSyncSource(mk(["2026-07-01"], { editedAt: 5 }), mk(["2026-07-01"], { editedAt: 5 })) === "cloud", "equal editedAt -> cloud");
+  // Legacy: updatedAt only says which device was opened last — content decides.
+  assert(pickSyncSource(mk(["2026-07-01"], { updatedAt: 999 }), mk(["2026-07-01", "2026-07-30"], { updatedAt: 1 })) === "cloud", "legacy: newer last log day wins over launch stamp");
+  assert(pickSyncSource(mk(["2026-07-01", "2026-07-30"], { updatedAt: 1 }), mk(["2026-07-01"], { updatedAt: 999 })) === "local", "legacy: local with newer logs wins");
+  assert(pickSyncSource(mk(["2026-07-01", "2026-07-30"], {}), mk(["2026-07-30"], {})) === "local", "legacy: more logged days wins");
+  assert(pickSyncSource(mk(["2026-07-30"], { updatedAt: 2 }), mk(["2026-07-30"], { updatedAt: 1 })) === "local", "legacy tie -> updatedAt");
+  assert(pickSyncSource(mk(["2026-07-30"], { editedAt: 9 }), mk(["2026-07-31"], { updatedAt: 1 })) === "cloud", "mixed stamps use content");
+  assert(pickSyncSource({}, {}) === "cloud", "tolerates missing fields");
 }
 
 console.log("\n=== normalizeState: legacy preferences.exerciseCategories stripped ===");

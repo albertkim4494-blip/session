@@ -25,6 +25,46 @@ function migrateCompletedFlag(st) {
   }
 }
 
+/** Local-time YYYY-MM-DD (date keys are local dates, never UTC). */
+function localDateKey(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * Decide which copy wins when both this device and the cloud hold data.
+ * Returns "local" or "cloud".
+ *
+ * `meta.editedAt` is stamped only on real edits. `meta.updatedAt` is NOT a
+ * reliable edit time on older data: it used to be re-stamped on every app
+ * launch, so it only says which device was opened last. When either side lacks
+ * `editedAt`, fall back to the content itself: the copy whose newest logged day
+ * is later wins, then the one with more logged days, then `updatedAt`.
+ */
+export function pickSyncSource(local, cloud) {
+  const le = Number(local?.meta?.editedAt) || 0;
+  const ce = Number(cloud?.meta?.editedAt) || 0;
+  if (le && ce) return le > ce ? "local" : "cloud";
+
+  const logDays = (st) =>
+    Object.keys(st?.logsByDate || {}).filter((dk) => {
+      const day = st.logsByDate[dk];
+      return day && typeof day === "object" && Object.keys(day).length > 0;
+    });
+  const lDays = logDays(local);
+  const cDays = logDays(cloud);
+  const lLast = lDays.reduce((a, b) => (b > a ? b : a), "");
+  const cLast = cDays.reduce((a, b) => (b > a ? b : a), "");
+  if (lLast !== cLast) return lLast > cLast ? "local" : "cloud";
+  if (lDays.length !== cDays.length) return lDays.length > cDays.length ? "local" : "cloud";
+
+  const lu = Number(local?.meta?.updatedAt) || 0;
+  const cu = Number(cloud?.meta?.updatedAt) || 0;
+  return lu > cu ? "local" : "cloud";
+}
+
 /**
  * Find an exercise by ID across all state locations:
  * program workouts, daily workouts, session additions, and session-override swap replacements.
@@ -262,33 +302,27 @@ export function normalizeState(st) {
     next.preferences.equipment = ["full_gym"];
   }
 
-  // Clean up sessionOverrides and todaySessions older than 30 days
+  // Clean up per-date session data older than 30 days.
+  // dailyWorkouts / sessionAdditions / sessionOverrides hold the only copy of the
+  // exercise names + units for logs keyed by their ids, so a date that has logs
+  // keeps them forever — pruning those orphans the history ("Unknown" lifts).
   const cutoff = new Date();
   cutoff.setDate(cutoff.getDate() - 30);
-  const cutoffKey = cutoff.toISOString().slice(0, 10);
-  if (next.sessionOverrides) {
-    for (const dk of Object.keys(next.sessionOverrides)) {
-      if (dk < cutoffKey) delete next.sessionOverrides[dk];
+  const cutoffKey = localDateKey(cutoff);
+  const dayHasLogs = (dk) => {
+    const day = next.logsByDate?.[dk];
+    return !!day && typeof day === "object" && Object.keys(day).length > 0;
+  };
+  for (const field of ["todaySessions", "todayDismissed"]) {
+    if (!next[field]) continue;
+    for (const dk of Object.keys(next[field])) {
+      if (dk < cutoffKey) delete next[field][dk];
     }
   }
-  if (next.todaySessions) {
-    for (const dk of Object.keys(next.todaySessions)) {
-      if (dk < cutoffKey) delete next.todaySessions[dk];
-    }
-  }
-  if (next.todayDismissed) {
-    for (const dk of Object.keys(next.todayDismissed)) {
-      if (dk < cutoffKey) delete next.todayDismissed[dk];
-    }
-  }
-  if (next.sessionAdditions) {
-    for (const dk of Object.keys(next.sessionAdditions)) {
-      if (dk < cutoffKey) delete next.sessionAdditions[dk];
-    }
-  }
-  if (next.dailyWorkouts) {
-    for (const dk of Object.keys(next.dailyWorkouts)) {
-      if (dk < cutoffKey) delete next.dailyWorkouts[dk];
+  for (const field of ["sessionOverrides", "sessionAdditions", "dailyWorkouts"]) {
+    if (!next[field]) continue;
+    for (const dk of Object.keys(next[field])) {
+      if (dk < cutoffKey && !dayHasLogs(dk)) delete next[field][dk];
     }
   }
 
